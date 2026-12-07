@@ -49,6 +49,17 @@
   #auth .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   #auth .primary { background:var(--accent); color:var(--bg); border-color:var(--accent); }
   .error { color:var(--bad); font-size:14px; min-height:1.5em; margin:0; }
+  .dialogue { margin-top:18px; padding-top:14px; border-top:1px dashed var(--line); width:100%; text-align:left; display:grid; gap:8px; }
+  .dialogue button { all:unset; cursor:pointer; display:grid; grid-template-columns:22px 1fr; gap:2px 6px; }
+  .dialogue .who { color:var(--accent); font-weight:600; grid-row:span 2; }
+  .dialogue .ko { color:var(--muted); font-size:13px; }
+  .quiz .prompt { font-size:28px; font-weight:600; text-align:center; margin:24px 0 4px; line-height:1.3; }
+  .quiz .sub { color:var(--muted); text-align:center; min-height:1.5em; margin-bottom:20px; }
+  .quiz .choices { display:grid; gap:8px; }
+  .quiz .choices button { font:inherit; text-align:left; padding:14px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
+  .quiz .choices button.right { border-color:var(--accent); background:var(--accent); color:var(--bg); }
+  .quiz .choices button.wrong { border-color:var(--bad); color:var(--bad); }
+  .quiz .next { margin-top:12px; width:100%; font:inherit; padding:12px; border-radius:10px; border:1px solid var(--fg); background:var(--fg); color:var(--bg); cursor:pointer; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -77,6 +88,7 @@
   <nav role="tablist">
     <button role="tab" data-tab="today">오늘</button>
     <button role="tab" data-tab="review">복습<span class="badge" id="reviewCount" hidden></span></button>
+    <button role="tab" data-tab="quiz">문제</button>
     <button role="tab" data-tab="list">단어장</button>
   </nav>
 
@@ -98,6 +110,7 @@
         <div id="back" hidden>
           <div class="meaning" id="meaning"></div>
           <div class="example" id="example"></div>
+          <div class="dialogue" id="dialogue"></div>
         </div>
         <div class="hint" id="hint">눌러서 뜻 보기 · Space</div>
       </div>
@@ -107,6 +120,17 @@
       </div>
     </div>
     <div class="empty" id="empty" hidden></div>
+  </section>
+
+  <section id="quizView" class="quiz" hidden>
+    <div class="meta"><span id="quizProgress"></span><span id="quizScore"></span></div>
+    <div id="quizBody">
+      <div class="prompt" id="qPrompt"></div>
+      <div class="sub" id="qSub"></div>
+      <div class="choices" id="qChoices"></div>
+      <button class="next" id="qNext" hidden>다음 →</button>
+    </div>
+    <div class="empty" id="quizEmpty" hidden></div>
   </section>
 
   <section id="list" hidden>
@@ -178,8 +202,10 @@ function speak(text) {
 function render() {
   document.querySelectorAll('#lang button').forEach(b => b.setAttribute('aria-pressed', b.dataset.lang === state.lang));
   document.querySelectorAll('nav button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === state.tab));
-  $('study').hidden = state.tab === 'list';
+  $('study').hidden = state.tab === 'list' || state.tab === 'quiz';
   $('list').hidden = state.tab !== 'list';
+  $('quizView').hidden = state.tab !== 'quiz';
+  if (state.tab === 'quiz') return renderQuiz();
   $('todayOpts').hidden = state.tab !== 'today';
   $('level').value = levelOf();
   if (state.tab === 'list') return;
@@ -199,6 +225,17 @@ function render() {
   $('reading').hidden = !state.flipped || !w.reading;
   $('meaning').textContent = w.meaning;
   $('example').textContent = w.example;
+  $('dialogue').replaceChildren(...(w.dialogue || []).map(([line, ko], i) => {
+    const b = document.createElement('button');
+    b.setAttribute('aria-label', `${line} 듣기`);
+    b.onclick = e => { e.stopPropagation(); speak(line); };
+    const who = document.createElement('span'); who.className = 'who'; who.textContent = i % 2 ? 'B' : 'A';
+    const t = document.createElement('span'); t.textContent = line;
+    const k = document.createElement('span'); k.className = 'ko'; k.textContent = ko;
+    b.append(who, t, k);
+    return b;
+  }));
+  $('dialogue').hidden = !(w.dialogue || []).length;
   $('back').hidden = !state.flipped;
   $('hint').hidden = state.flipped;
 }
@@ -212,6 +249,11 @@ async function loadStats() {
 async function load() {
   state.i = 0; state.flipped = false;
   if (state.tab === 'list') return loadList();
+  if (state.tab === 'quiz') {
+    state.quiz = await api(`/api/quiz?lang=${state.lang}&n=10`);
+    state.qi = 0; state.score = 0; state.picked = null;
+    return render();
+  }
   state.queue = state.tab === 'today'
     ? await api(`/api/today?lang=${state.lang}&n=${state.n}&level=${levelOf()}`)
     : await api(`/api/review?lang=${state.lang}`);
@@ -240,6 +282,43 @@ async function loadList() {
   }));
 }
 
+function renderQuiz() {
+  const qs = state.quiz || [], q = qs[state.qi];
+  $('quizBody').hidden = !q; $('quizEmpty').hidden = !!q;
+  $('quizProgress').textContent = q ? `${state.qi + 1} / ${qs.length}` : '';
+  $('quizScore').textContent = qs.length ? `맞힘 ${state.score}` : '';
+  if (!q) {
+    $('quizEmpty').textContent = qs.length
+      ? `${qs.length}문제 중 ${state.score}개 맞혔어요. 틀린 단어는 복습에 다시 나와요.`
+      : '먼저 오늘의 단어를 배워 보세요. 배운 단어로 문제를 내요.';
+    return;
+  }
+  const title = { meaning: '뜻은?', term: '어떤 말일까요?', blank: '빈칸에 들어갈 말은?' }[q.kind];
+  $('qPrompt').textContent = q.prompt;
+  $('qSub').textContent = [title, q.reading, q.hint && `(${q.hint})`].filter(Boolean).join(' · ');
+  $('qChoices').replaceChildren(...q.choices.map((c, i) => {
+    const b = document.createElement('button');
+    b.textContent = `${i + 1}. ${c}`;
+    if (state.picked !== null) b.className = i === q.answer ? 'right' : i === state.picked ? 'wrong' : '';
+    b.disabled = state.picked !== null;
+    b.onclick = () => pick(i);
+    return b;
+  }));
+  $('qNext').hidden = state.picked === null;
+}
+
+async function pick(i) {
+  const q = state.quiz[state.qi];
+  if (!q || state.picked !== null) return;
+  state.picked = i;
+  if (i === q.answer) state.score++;
+  else api('/api/answer', { method: 'POST', body: { id: q.id, known: false } }).then(loadStats);  // 틀리면 복습으로
+  speak(q.kind === 'meaning' ? q.prompt : q.choices[q.answer]);  // 늘 배우는 언어로 읽는다
+  render();
+}
+
+function nextQuestion() { state.qi++; state.picked = null; render(); }
+
 const LEVEL_NAMES = { 1: '기초', 2: '초급', 3: '중급' };
 const levelOf = () => localStorage['level_' + state.lang] || '1';  // 언어마다 따로 기억
 
@@ -258,6 +337,7 @@ async function answer(known) {
 $('card').onclick = flip;
 $('speak').onclick = e => { e.stopPropagation(); const w = state.queue[state.i]; if (w) speak(w.term); };
 $('yes').onclick = () => answer(true);
+$('qNext').onclick = nextQuestion;
 $('no').onclick = () => answer(false);
 $('n').value = state.n;
 $('level').onchange = e => { localStorage['level_' + state.lang] = e.target.value; load(); };
@@ -273,6 +353,11 @@ $('add').onsubmit = async e => {
 };
 document.addEventListener('keydown', e => {
   if (state.tab === 'list' || $('app').hidden || e.target.tagName === 'INPUT') return;
+  if (state.tab === 'quiz') {
+    if (/^[1-4]$/.test(e.key)) pick(+e.key - 1);
+    if ((e.key === 'Enter' || e.key === 'ArrowRight') && state.picked !== null) nextQuestion();
+    return;
+  }
   if (e.code === 'Space') { e.preventDefault(); flip(); }
   if (e.key === 'ArrowRight') answer(true);
   if (e.key === 'ArrowLeft') answer(false);

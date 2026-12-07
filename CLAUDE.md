@@ -15,7 +15,7 @@
 |---|---|
 | `server.py` | HTTP 서버 + API + SQLite. 첫 실행 시 `seed.json` 로드 |
 | `index.html` | UI 전체 (탭: 오늘 / 복습 / 단어장) |
-| `seed.json` | 기본 단어 `{lang: [[term, reading, meaning, example], ...]}` |
+| `seed.json` | 공유 단어의 원본 `{lang: {level: [[term, reading, meaning, example, [[대사, 번역], ...]], ...]}}`. level 1 기초 · 2 초급 · 3 중급 (회화용, 언어별 500개). 고치면 서버 시작 때 DB 에 반영 (`sync_seed`) |
 | `test_server.py` | assert 기반 로직 체크 |
 | `words.db` | 실행 시 생성. 저장소에 넣지 않는다 |
 | `Dockerfile` · `deploy/` | 운영 이미지 · compose · 배포 스크립트. 절차는 `deploy/README.md` |
@@ -48,6 +48,7 @@ deploy/deploy.sh             # 운영 배포 (사용자가 요청할 때만)
 
 **git**
 - 커밋은 사용자가 요청할 때만. 메시지는 `[feat] 한국어 요약` + 본문 bullet. push 도 요청할 때만.
+- 원격: GitHub `DaeSoo/today_word` (**공개 저장소**, `origin`, 2026-12-07 연결). 비밀값 · 서버 접속 정보 외의 개인 정보를 커밋하지 않는다.
 - **커밋 작성자는 개인 계정만**: `DaeSoo <23332962+DaeSoo@users.noreply.github.com>` (저장소 로컬 `git config` 로 설정). 회사 계정 · 회사 이메일이 커밋에 나오면 안 된다. 커밋 전에 `git config user.email` 확인 (전역 설정은 회사 이메일).
 
 **인프라**
