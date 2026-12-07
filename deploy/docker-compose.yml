@@ -1,0 +1,23 @@
+# 서버(OCI, cepagelab 과 같은 머신) 운영용.
+# HTTPS 는 cepagelab 의 caddy 가 끝낸다 (80/443 을 이미 쓰고 있음). 그래서 밖으로 포트를 열지 않고
+# cepagelab 네트워크에 붙어, caddy 가 today-word:8000 으로 넘기게 한다. caddy 설정은 deploy/README.md.
+services:
+  today-word:
+    build: .
+    image: today-word:latest
+    container_name: today-word
+    restart: unless-stopped
+    environment:
+      SIGNUP_ENABLED: ${SIGNUP_ENABLED:-true}
+    volumes:
+      - data:/data            # words.db. 지우면 계정 · 진도가 모두 사라진다
+    mem_limit: 128m
+    networks: [cepagelab]
+
+volumes:
+  data:                       # 실제 이름 today-word_data
+
+networks:
+  cepagelab:
+    external: true
+    name: cepagelab_default
