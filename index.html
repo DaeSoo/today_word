@@ -137,6 +137,7 @@
     <form id="add">
       <input name="term" placeholder="단어" required maxlength="100">
       <input name="reading" placeholder="읽기 / 발음기호 (선택)" maxlength="100">
+      <input name="pron" placeholder="한글 발음 (선택, 일본어는 읽기에서 자동)" maxlength="100">
       <input name="meaning" placeholder="뜻" required maxlength="300">
       <input name="example" placeholder="예문 (선택)" maxlength="300">
       <button>추가</button>
@@ -221,8 +222,8 @@ function render() {
     return;
   }
   $('term').textContent = w.term;
-  $('reading').textContent = w.reading;
-  $('reading').hidden = !state.flipped || !w.reading;
+  $('reading').textContent = [w.reading, w.pron && `[${w.pron}]`].filter(Boolean).join('  ');
+  $('reading').hidden = !state.flipped || !(w.reading || w.pron);
   $('meaning').textContent = w.meaning;
   $('example').textContent = w.example;
   $('dialogue').replaceChildren(...(w.dialogue || []).map(([line, ko], i) => {
@@ -295,7 +296,8 @@ function renderQuiz() {
   }
   const title = { meaning: '뜻은?', term: '어떤 말일까요?', blank: '빈칸에 들어갈 말은?' }[q.kind];
   $('qPrompt').textContent = q.prompt;
-  $('qSub').textContent = [title, q.reading, q.hint && `(${q.hint})`].filter(Boolean).join(' · ');
+  const reveal = state.picked !== null ? [q.term, q.pron && `[${q.pron}]`] : [];  // 정답 공개 때 발음
+  $('qSub').textContent = [title, q.reading, q.hint && `(${q.hint})`, ...reveal].filter(Boolean).join(' · ');
   $('qChoices').replaceChildren(...q.choices.map((c, i) => {
     const b = document.createElement('button');
     b.textContent = `${i + 1}. ${c}`;

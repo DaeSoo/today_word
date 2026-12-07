@@ -56,6 +56,8 @@ MIGRATIONS = [
     "ALTER TABLE words ADD COLUMN level INTEGER NOT NULL DEFAULT 2;",
     # 3: 단어별 짧은 회화 — JSON [[대사, 한국어 번역], ...], 화자는 A · B 번갈아
     "ALTER TABLE words ADD COLUMN dialogue TEXT NOT NULL DEFAULT '[]';",
+    # 4: 한글 발음 (일본어는 가나에서 자동, 영어는 seed 에 적은 값)
+    "ALTER TABLE words ADD COLUMN pron TEXT NOT NULL DEFAULT '';",
 ]
 LEVELS = {1, 2, 3}
 
@@ -77,19 +79,20 @@ def connect(path=DB_PATH):
 
 def sync_seed(conn):
     """seed.json = 공유 단어의 원본 (멱등, 시작할 때마다).
-    {lang: {level: [[term, reading, meaning, example, dialogue?], ...]}}. (lang, term) 이 같으면 내용 · 수준을 고치고, 없으면 넣는다.
+    {lang: {level: [[term, reading, meaning, example, dialogue?, pron?], ...]}}. pron 이 없으면 auto_pron. (lang, term) 이 같으면 내용 · 수준을 고치고, 없으면 넣는다.
     seed 에서 빠진 공유 단어는 아무도 배우지 않았을 때만 지운다 (누군가의 진도가 있으면 남김)."""
     seed = json.loads((ROOT / "seed.json").read_text(encoding="utf-8"))
-    flat = [(lang, int(level), *row[:4], json.dumps(row[4] if len(row) > 4 else [], ensure_ascii=False))
+    flat = [(lang, int(level), *row[:4], json.dumps(row[4] if len(row) > 4 else [], ensure_ascii=False),
+             row[5] if len(row) > 5 else auto_pron(lang, row[0], row[1]))
             for lang, levels in seed.items() for level, rows in levels.items() for row in rows]
-    conn.execute("CREATE TEMP TABLE IF NOT EXISTS seed(lang, level, term, reading, meaning, example, dialogue)")
+    conn.execute("CREATE TEMP TABLE IF NOT EXISTS seed(lang, level, term, reading, meaning, example, dialogue, pron)")
     conn.execute("DELETE FROM seed")
-    conn.executemany("INSERT INTO seed VALUES (?,?,?,?,?,?,?)", flat)
+    conn.executemany("INSERT INTO seed VALUES (?,?,?,?,?,?,?,?)", flat)
     conn.executescript("""
-        UPDATE words SET (level, reading, meaning, example, dialogue) =
-            (SELECT s.level, s.reading, s.meaning, s.example, s.dialogue FROM seed s WHERE s.lang = words.lang AND s.term = words.term)
+        UPDATE words SET (level, reading, meaning, example, dialogue, pron) =
+            (SELECT s.level, s.reading, s.meaning, s.example, s.dialogue, s.pron FROM seed s WHERE s.lang = words.lang AND s.term = words.term)
         WHERE owner_id IS NULL AND EXISTS (SELECT 1 FROM seed s WHERE s.lang = words.lang AND s.term = words.term);
-        INSERT INTO words(lang, level, term, reading, meaning, example, dialogue)
+        INSERT INTO words(lang, level, term, reading, meaning, example, dialogue, pron)
             SELECT * FROM seed s WHERE NOT EXISTS
                 (SELECT 1 FROM words w WHERE w.owner_id IS NULL AND w.lang = s.lang AND w.term = s.term);
         DELETE FROM words WHERE owner_id IS NULL
@@ -98,6 +101,65 @@ def sync_seed(conn):
         DROP TABLE seed;
     """)
     conn.commit()
+
+
+# ── 일본어 가나 → 한글 발음 ───────────────────────────────
+# 한국 학습서 표기 (なるほど 나루호도 · ちょっと 촛토 · コーヒー 코오히이). 조사 は · へ 는 구분 못 하므로 seed 에서 직접 적는다
+_V = {"a": 0, "i": 20, "u": 13, "e": 5, "o": 8, "U": 18}  # U = ㅡ (す · つ · ず · づ)
+_Y = {0: 2, 13: 17, 8: 12}  # ㅏ→ㅑ ㅜ→ㅠ ㅗ→ㅛ
+_KANA = {}
+for row, init, vowels in [
+    ("あいうえお", 11, "aiueo"), ("かきくけこ", 15, "aiueo"), ("がぎぐげご", 0, "aiueo"),
+    ("さしすせそ", 9, "aiUeo"), ("ざじずぜぞ", 12, "aiUeo"), ("たてと", 16, "aeo"), ("ちつ", 14, "iU"),
+    ("だでど", 3, "aeo"), ("ぢづ", 12, "iU"), ("なにぬねの", 2, "aiueo"), ("はひふへほ", 18, "aiueo"),
+    ("ばびぶべぼ", 7, "aiueo"), ("ぱぴぷぺぽ", 17, "aiueo"), ("まみむめも", 6, "aiueo"),
+    ("らりるれろ", 5, "aiueo"), ("を", 11, "o"), ("ゔ", 7, "u"),
+]:
+    for ch, v in zip(row, vowels):
+        _KANA[ch] = (init, _V[v])
+_KANA.update({"や": (11, 2), "ゆ": (11, 17), "よ": (11, 12), "わ": (11, 9)})
+_SMALL_Y = {"ゃ": 0, "ゅ": 13, "ょ": 8}
+_SMALL_V = {"ぁ": 0, "ぃ": 20, "ぅ": 13, "ぇ": 5, "ぉ": 8}
+_W = {0: 9, 20: 16, 5: 15, 8: 14}
+_PLAIN = {2: 0, 17: 13, 12: 8, 9: 0, 16: 20, 15: 5, 14: 4}  # 장음 반복용: ㅑ→ㅏ ㅠ→ㅜ ㅛ→ㅗ ㅘ→ㅏ ㅟ→ㅣ ㅞ→ㅔ ㅝ→ㅓ  # ウ + 작은 모음: ウァ 와 · ウィ 위 · ウェ 웨 · ウォ 워
+
+
+def kana_to_hangul(text):
+    out = []  # 한글은 [초성, 중성, 종성] 리스트, 나머지는 문자 그대로
+    for ch in text:
+        if "ァ" <= ch <= "ヶ":
+            ch = chr(ord(ch) - 0x60)  # 가타카나 → 히라가나
+        last = out[-1] if out and isinstance(out[-1], list) else None
+        if ch in _KANA:
+            out.append([*_KANA[ch], 0])
+        elif ch in _SMALL_Y and last:
+            v = _SMALL_Y[ch]
+            last[1] = v if last[0] in (12, 14) else _Y[v]  # じゃ 자 · ちゃ 차, きゃ 캬
+        elif ch in _SMALL_V and last:
+            v = _V["aiueo"[list(_SMALL_V).index(ch)]]
+            if last[0] == 18 and last[1] == 13:  # ファ 파 · フィ 피 · フェ 페 · フォ 포
+                last[0], last[1] = 17, v
+            else:
+                last[1] = _W[v] if last[1] == 13 and v in _W and last[0] == 11 else v
+        elif ch in "っッ" and last:
+            last[2] = 19  # ㅅ 받침
+        elif ch in "んン" and last:
+            last[2] = 4  # ㄴ 받침
+        elif ch in "んン":
+            out.append([11, 18, 4])  # 맨 앞 ん → 은
+        elif ch == "ー" and last:
+            out.append([11, _PLAIN.get(last[1], last[1]), 0])  # 장음은 모음을 한 번 더: コーヒー 코오히이
+        else:
+            out.append({"、": ", ", "。": "", "？": "?", "！": "!", "　": " ", "〜": "~", "～": "~"}.get(ch, ch))
+    return "".join(chr(0xAC00 + (c[0] * 21 + c[1]) * 28 + c[2]) if isinstance(c, list) else c for c in out).strip()
+
+
+def auto_pron(lang, term, reading):
+    """일본어는 읽기(없으면 단어가 가나일 때 단어)에서 자동. 한자가 남으면 비운다. 영어는 자동 없음."""
+    if lang != "ja":
+        return ""
+    src = reading or term
+    return "" if re.search(r"[\u4e00-\u9fff]", src) else kana_to_hangul(src)
 
 
 def rows(cur):
@@ -235,7 +297,7 @@ def quiz(conn, uid, lang, n, rng=random):
         choices = wrong + [w[field]]
         rng.shuffle(choices)
         prompt = {"meaning": w["term"], "term": w["meaning"], "blank": sentence}[kind]
-        out.append({"id": w["id"], "kind": kind, "prompt": prompt, "reading": w["reading"] if kind == "meaning" else "",
+        out.append({"id": w["id"], "kind": kind, "term": w["term"], "pron": w["pron"], "prompt": prompt, "reading": w["reading"] if kind == "meaning" else "",
                     "hint": w["meaning"] if kind == "blank" else "", "choices": choices, "answer": choices.index(w[field])})
     return out
 
@@ -251,8 +313,10 @@ def add_word(conn, uid, b):
     lang, term, meaning = b.get("lang"), clean("term", 100), clean("meaning", 300)
     if lang not in LANGS or not term or not meaning:
         raise ValueError("lang, term, meaning 필수")
-    cur = conn.execute("INSERT INTO words(lang, term, reading, meaning, example, owner_id) VALUES (?,?,?,?,?,?)",
-                       (lang, term, clean("reading", 100), meaning, clean("example", 300), uid))
+    reading = clean("reading", 100)
+    pron = clean("pron", 100) or auto_pron(lang, term, reading)
+    cur = conn.execute("INSERT INTO words(lang, term, reading, meaning, example, pron, owner_id) VALUES (?,?,?,?,?,?,?)",
+                       (lang, term, reading, meaning, clean("example", 300), pron, uid))
     conn.commit()
     return cur.lastrowid
 

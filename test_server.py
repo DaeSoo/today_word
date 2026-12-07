@@ -74,6 +74,17 @@ for q in qs:
 assert blank("Hang out with me!", "hang out") == "____ with me!"
 assert blank("間に合った", "間に合う") is None
 
+# 한글 발음: 일본어는 가나에서 자동 (요음 · 촉음 · 발음 · 장음 · 외래어), 영어는 입력값만
+from server import kana_to_hangul as k2h
+for kana, ko in {"なるほど": "나루호도", "ちょっと": "촛토", "しんぶん": "신분", "コーヒー": "코오히이",
+                 "ファイル": "파이루", "ウィーン": "위인", "じゃあ": "자아", "つまらない": "츠마라나이"}.items():
+    assert k2h(kana) == ko, (kana, k2h(kana))
+cat = add_word(conn, uid_a, {"lang": "ja", "term": "猫", "reading": "ねこ", "meaning": "고양이"})
+dog = add_word(conn, uid_a, {"lang": "en", "term": "dog", "meaning": "개"})
+pr = {r["id"]: r["pron"] for r in conn.execute("SELECT id, pron FROM words WHERE id IN (?,?)", (cat, dog))}
+assert pr == {cat: "네코", dog: ""}
+assert conn.execute("SELECT pron FROM words WHERE term='こんにちは'").fetchone()[0] == "콘니치와"  # seed 직접 지정
+
 # 시드 동기화: 내용 · 수준 수정 반영, 빠진 공유 단어는 아무도 안 배웠으면 삭제 · 배운 사람이 있으면 남김
 import json, os, tempfile
 import server
